@@ -749,3 +749,9 @@ Bu dosyaya kişisel bilgiler, şifreler veya sohbetin tamamını eklemeyin; yaln
 - Her tablo kartı uygulama içinde tam ekran açılır. Tablo genişliğe ve yüksekliğe sığar. Gerçek Boyut ile kaydırmalı görünüm açılır, Ekrana Sığdır ile başlangıç görünümüne dönülür. Tablolara Dön veya Escape kart listesini açar.
 - Chrome'da 390 ve 1920 piksel genişlikte dokuz tablo, ekran sınırları, boyut geçişleri, geri dönüş, Excel indirme ve yazdırma kontrol edildi. 148 otomatik test ve Hosting paketi geçti.
 - Yayın 21a7292. Firebase Hosting https://github.com/ozbinici07/brifing/actions/runs/43399212067 başarılı. Canlı ana sayfa, görüntüleyici kodu, stili ve okul modülü doğrulandı.
+
+## 18 Aralık 2026 — SGB Portal Verileri
+- Diğer Bilgiler altında SGB Portal Verileri sekmesi eklendi. Kartlar Diğer Bilgiler tasarımını ve ayrı tablo penceresini kullanır. Erişim Diğer Bilgiler yetkisine bağlıdır.
+- Excel Veri Yönetimi yükleme ve indirme alanlarına SGB Portal Verileri eklendi. Birden fazla Excel seçilebilir. Dolu sekmeler ayrı rapor olur. Aynı dönemin SGB verisi yönetici onayıyla değişir. Dosyalar dönem arşivine kaydedilir.
+- Aralık sunumunun 26 raporu ve Türkiye, Muğla ve ilçe tabloları aktif Aralık dönemine kaydedildi. Kaynak çalışma kitabı yalnız Firestore arşivine alındı.
+- AG Bridge ile test kontrol listesi hazırlandı. Chrome'da 26 kart, arama, tablo penceresi, Escape ve dönem geçişi doğrulandı. Firestore kuralı sunucuda derlendi ve yayınlandı. 26 Aralık raporu ve arşiv dosyasının baytları canlı Firestore'dan doğrulandı. Yerel Firestore emülatörü Java 21 gerektirdiği için kurallar test takımı çalıştırılamadı.

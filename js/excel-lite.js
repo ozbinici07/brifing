@@ -85,7 +85,7 @@ async function parseXlsx(buf){
       rows[rr]=row;
     }
     while(rows.length && (!rows[rows.length-1]||rows[rows.length-1].length===0))rows.pop();
-    sheets.push({name,rows,maxCol});
+    sheets.push({name,rows,maxCol,state:attr(sh,'state')});
   }
   return sheets;
 }

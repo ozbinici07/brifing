@@ -38,12 +38,19 @@ async function periods(){return memoRead('periods',30000,async()=>(await listDoc
 async function activePeriod(){return (await periods()).find(x=>x.active)||null}
 async function viewedPeriod(){const ps=await periods();return ps.find(p=>p.folder===viewedFolder)||ps.find(p=>p.active)||null;}
 async function readVersionUncached(p){if(!p?.latestVersion)return {institutions:[],basic:[],secondary:[],staff:{teacher:{public:0,private:0,total:0,by_level:[]},manager:{public:0,private:0,total:0,by_level:[]},manager_need:{norm:0,current:0,need:0,by_title:[]}},summary:{}};const root=`periods/${enc(p.folder)}/versions/${enc(p.latestVersion)}`;const meta=await getDoc(root);if(!meta)throw new Error(`Firestore dönem verisi eksik: ${p.name}`);const chunks=await listDocs(root+'/chunks');const result={};for(const kind of ['basic','secondary','institutions','staff']){const cs=chunks.filter(x=>x.kind===kind).sort((a,b)=>a.index-b.index);if(kind==='staff'){result[kind]=cs.length?JSON.parse(cs.map(x=>x.payload).join('')):meta.staff||{};}else result[kind]=cs.flatMap(x=>JSON.parse(x.payload||'[]'));}result.summary=meta.summary||{};result.validation=meta.validation||{};await window.enrichStudentBranches?.(p,result,()=>fileRecords(p));return result}
+async function readSgb(p){
+ if(!p?.latestVersion)return [];
+ const docs=await listDocs(`periods/${enc(p.folder)}/versions/${enc(p.latestVersion)}/sgb`);
+ return docs.sort((a,b)=>a.index-b.index).map(doc=>JSON.parse(doc.payload));
+}
 async function readVersion(p){if(!p?.latestVersion)return emptyData();const result=await memoRead('version/'+p.folder+'/'+p.latestVersion,600000,()=>readVersionUncached(p));return JSON.parse(JSON.stringify(result));}
 function emptyData(){return {institutions:[],basic:[],secondary:[],staff:{teacher:{public:0,private:0,total:0,by_level:[]},manager:{public:0,private:0,total:0,by_level:[]},manager_need:{norm:0,current:0,need:0,by_title:[]}},summary:{institution_count:0,active_institutions:0,public_institutions:0,private_institutions:0,basic_students:0,secondary_students:0,total_students:0,teacher_total:0,manager_total:0}}}
 function normalizeSecondary(rows){return (rows||[]).map(r=>{const g=[...(r.grade_students||[])];const kindergarten=Number(r.kindergarten_students??g[0]??0);g[0]=0;return {...r,kindergarten_students:kindergarten,grade_students:g,students:g.reduce((a,x)=>a+Number(x||0),0)}})}
 async function publish(folder,name,basePeriod,data,files,active,category){const id=`v_${Date.now()}_${crypto.randomUUID().slice(0,8)}`,root=`periods/${enc(folder)}/versions/${enc(id)}`;const normalized={...data,secondary:normalizeSecondary(data.secondary||[])};const summary=window.__brifingExcelParser.buildData(normalized).summary;const chunks=[];for(const kind of ['basic','secondary','institutions']){const rows=normalized[kind]||[];for(let i=0;i<rows.length;i+=100)chunks.push({kind,index:i/100,payload:JSON.stringify(rows.slice(i,i+100))});}chunks.push({kind:'staff',index:0,payload:JSON.stringify(normalized.staff||{})});
- await putDoc(root,{createdAt:now(),summary,validation:normalized.validation||{},recordCounts:{basic:normalized.basic.length,secondary:normalized.secondary.length,institutions:normalized.institutions.length},excludedKindergarten:normalized.secondary.reduce((a,r)=>a+Number(r.kindergarten_students||0),0)});
+
+ await putDoc(root,{createdAt:now(),summary,validation:normalized.validation||{},recordCounts:{sgb:normalized.sgb?.length||0,basic:normalized.basic.length,secondary:normalized.secondary.length,institutions:normalized.institutions.length},excludedKindergarten:normalized.secondary.reduce((a,r)=>a+Number(r.kindergarten_students||0),0)});
  for(const c of chunks)await putDoc(root+'/chunks/'+c.kind+'_'+String(c.index).padStart(5,'0'),c);
+ for(const [index,table] of (normalized.sgb||[]).entries())await putDoc(root+'/sgb/'+index,{index,payload:JSON.stringify(table)});
  // Files are written into the immutable version before the period's published pointer moves.
  const fileMeta=[];for(let i=0;i<files.length;i++){const f=files[i],bytes=new Uint8Array(await f.blob.arrayBuffer()),chunkSize=250000,parts=[];for(let o=0,j=0;o<bytes.length;o+=chunkSize,j++){let binary='';for(const b of bytes.subarray(o,Math.min(o+chunkSize,bytes.length)))binary+=String.fromCharCode(b);const payload=btoa(binary);await putDoc(root+'/files/'+i+'_'+j,{index:j,payload});parts.push(j)}fileMeta.push({id:String(i),category:f.category,kind:f.kind||null,name:f.name,type:f.type||'application/octet-stream',size:bytes.length,hash:f.hash||await fileHash(f.blob),uploadedAt:f.uploadedAt||now(),parts});}
  await putDoc(root,{fileMeta,updatedAt:now()});const p={folder,name,basePeriod,latestVersion:id,active:!!active,hasStudents:normalized.basic.length>0||normalized.secondary.length>0,updatedAt:now(),createdAt:now()};await putDoc('periods/'+enc(folder),p);return {...p,data:normalized,summary};}
@@ -52,21 +59,26 @@ async function upload(fd){
  if(session()?.role!=='System Admin')throw new Error('Yönetici girişi gerekli.');
  const period=String(fd.get('period')||'').trim(),category=String(fd.get('category')||''),mode=String(fd.get('mode')||'replace');
  const files=[...fd.values()].filter(f=>f instanceof File&&f.name);
- if(!period||!['students','institutions','staff'].includes(category)||!files.length)throw new Error('Dönem, veri türü ve Excel dosyası seçiniz.');
+ if(!period||!['students','institutions','staff','sgb'].includes(category)||!files.length)throw new Error('Dönem, veri türü ve Excel dosyası seçiniz.');
  if(files.some(f=>! /\.(xls|xlsx)$/i.test(f.name)))throw new Error('Yalnızca .xls ve .xlsx dosyaları yüklenebilir.');
  const all=await periods();let current=all.find(x=>x.folder===period||x.name===period);
  const existing=current?await fileRecords(current):[];
  const hashes=await Promise.all(files.map(fileHash));
- for(let i=0;i<files.length;i++)for(const old of existing)if(old.category===category&&(old.hash||await fileHash(old.blob))===hashes[i])throw new Error('Bu dosya/dönem zaten mevcut.');
+ if(category==='sgb'){
+   const previous=existing.filter(f=>f.category==='sgb');
+   if(previous.length===hashes.length&&previous.every(f=>hashes.includes(f.hash)))throw Error('Bu SGB dosyaları bu dönemde zaten yüklü.');
+ }else for(let i=0;i<files.length;i++)for(const old of existing)if(old.category===category&&(old.hash||await fileHash(old.blob))===hashes[i])throw new Error('Bu dosya/dönem zaten mevcut.');
  let folder=current?.folder||window.__brifingExcelParser.periodFolder(period),name=current?.name||period;
- const parsed=await window.__brifingExcelParser.parseUploaded(category,files);
+ const parsed=category==='sgb'?{sgb:await window.SgbPortal.read(files)}:await window.__brifingExcelParser.parseUploaded(category,files);
+ if(category==='sgb'&&current&&existing.some(f=>f.category==='sgb')&&!confirm(current.name+' dönemindeki SGB Portal Verileri yeni dosyalarla değiştirilsin mi?'))throw Error('Aktarım iptal edildi.');
  const kindOf=f=>f.kind||(f.category==='students'?(/orta|secondary/i.test(f.name)?'secondary':/temel|basic/i.test(f.name)?'basic':null):f.category);
- if(current&&(mode==='new'||existing.some(f=>f.category===category&&(category!=='students'||parsed.fileKinds.includes(kindOf(f)))))){folder+='__'+Date.now();name=period+' - '+new Date().toLocaleDateString('tr-TR');current=null;}
+ if(category!=='sgb'&&current&&(mode==='new'||existing.some(f=>f.category===category&&(category!=='students'||parsed.fileKinds.includes(kindOf(f)))))){folder+='__'+Date.now();name=period+' - '+new Date().toLocaleDateString('tr-TR');current=null;}
  const prior=current?await readVersion(current):emptyData(),data={...prior,staff:prior.staff||emptyData().staff};
+ if(current&&category!=='sgb'&&existing.some(f=>f.category==='sgb'))data.sgb=await readSgb(current);
  if(category==='students'){data.validation={...prior.validation};if(parsed.basic){data.basic=parsed.basic.rows;data.validation.basic_total=parsed.basic.total;}if(parsed.secondary){data.secondary=normalizeSecondary(parsed.secondary.rows);data.validation.secondary_total=parsed.secondary.total;}}
- else if(category==='institutions')data.institutions=parsed.institutions;else data.staff=parsed.staff;
+ else if(category==='institutions')data.institutions=parsed.institutions;else if(category==='sgb')data.sgb=parsed.sgb;else data.staff=parsed.staff;
  const newFiles=(current?existing:[]).filter(x=>x.category!==category||(category==='students'&&!parsed.fileKinds.includes(kindOf(x))));
- files.forEach((f,i)=>newFiles.push({category,kind:category==='students'?parsed.fileKinds[i]:category==='institutions'?'institutions':'staff',name:f.name,type:f.type,blob:f,hash:hashes[i],uploadedAt:now()}));
+ files.forEach((f,i)=>newFiles.push({category,kind:category==='students'?parsed.fileKinds[i]:category,name:f.name,type:f.type,blob:f,hash:hashes[i],uploadedAt:now()}));
  const active=!!current?.active||!all.some(p=>p.active);
  const result=await publish(folder,name,period,data,newFiles,active,category);
  if(active){viewedFolder=folder;localStorage.setItem('brifing_active_period',folder);window.__BRIFING_CURRENT=result;}
@@ -79,7 +91,7 @@ async function deletePeriod(folder){
  if(session()?.role!=='System Admin')throw new Error('Yönetici girişi gerekli.');
  const ps=await periods(),p=ps.find(x=>x.folder===folder);if(!p?.latestVersion)throw new Error('Silinecek dönem bulunamadı veya boş.');
  const prefix='periods/'+enc(folder),paths=[];
- for(const v of await listDocs(prefix+'/versions')){const root=prefix+'/versions/'+enc(v.id);for(const collection of ['chunks','files'])for(const d of await listDocs(root+'/'+collection))paths.push(root+'/'+collection+'/'+enc(d.id));paths.push(root);}
+ for(const v of await listDocs(prefix+'/versions')){const root=prefix+'/versions/'+enc(v.id);for(const collection of ['chunks','files','sgb'])for(const d of await listDocs(root+'/'+collection))paths.push(root+'/'+collection+'/'+enc(d.id));paths.push(root);}
  // Delete only descendants of the exact selected period. Keep its pointer until descendants are removed.
  for(let i=0;i<paths.length;i+=400)await commit(paths.slice(i,i+400).map(path=>({delete:base.replace('https://firestore.googleapis.com/v1/','')+'/'+path})));
  const replacement=p.active?ps.find(x=>x.folder!==folder&&x.latestVersion):null;
@@ -93,16 +105,19 @@ async function deleteFile(ref,expectedName){
  if(!p?.latestVersion)throw new Error('Dönem bulunamadı.');
  const root=`periods/${enc(p.folder)}/versions/${enc(p.latestVersion)}`,meta=await getDoc(root),file=meta?.fileMeta?.[Number(index)];
  if(!file||file.name!==expectedName)throw new Error('Dosya listesi değişti. Sayfayı yenileyip tekrar deneyiniz.');
- const kind=file.category==='students'?(file.kind||(/orta|secondary/i.test(file.name)?'secondary':/temel|basic/i.test(file.name)?'basic':null)):file.category==='institutions'?'institutions':file.category==='staff'?'staff':null;
+ const kind=file.category==='students'?(file.kind||(/orta|secondary/i.test(file.name)?'secondary':/temel|basic/i.test(file.name)?'basic':null)):file.category==='institutions'?'institutions':file.category==='staff'?'staff':file.category==='sgb'?'sgb':null;
  if(!kind)throw new Error('Dosyanın veri türü belirlenemedi; hiçbir veri silinmedi.');
+
+ const removedFiles=kind==='sgb'?meta.fileMeta.filter(f=>f.category==='sgb'):[file];
  const data=await readVersion(p);data[kind]=kind==='staff'?emptyData().staff:[];
  if(kind==='basic'||kind==='secondary')data.validation={...data.validation,[kind+'_total']:0};
  const summary=window.__brifingExcelParser.buildData(data).summary;
  const prefix=base.replace('https://firestore.googleapis.com/v1/','');
  const writes=[];
- for(const d of await listDocs(root+'/chunks'))if(d.kind===kind)writes.push({delete:prefix+'/'+root+'/chunks/'+enc(d.id)});
- for(const part of file.parts||[])writes.push({delete:prefix+'/'+root+'/files/'+file.id+'_'+part});
- const updates={fileMeta:meta.fileMeta.filter((_,i)=>i!==Number(index)),summary,validation:data.validation||{},recordCounts:{basic:data.basic.length,secondary:data.secondary.length,institutions:data.institutions.length},updatedAt:now()};
+ if(kind==='sgb'){for(const d of await listDocs(root+'/sgb'))writes.push({delete:prefix+'/'+root+'/sgb/'+enc(d.id)});}
+ else for(const d of await listDocs(root+'/chunks'))if(d.kind===kind)writes.push({delete:prefix+'/'+root+'/chunks/'+enc(d.id)});
+ for(const removed of removedFiles)for(const part of removed.parts||[])writes.push({delete:prefix+'/'+root+'/files/'+removed.id+'_'+part});
+ const updates={fileMeta:meta.fileMeta.filter(entry=>!removedFiles.includes(entry)),summary,validation:data.validation||{},recordCounts:{sgb:kind==='sgb'?0:meta.recordCounts?.sgb||0,basic:data.basic.length,secondary:data.secondary.length,institutions:data.institutions.length},updatedAt:now()};
  writes.push({update:{name:prefix+'/'+root,fields:Object.fromEntries(Object.entries(updates).map(([k,v])=>[k,fv(v)]))},updateMask:{fieldPaths:Object.keys(updates)},currentDocument:{exists:true}});
  const periodUpdate={hasStudents:data.basic.length>0||data.secondary.length>0,updatedAt:now()};
  writes.push({update:{name:prefix+'/periods/'+enc(p.folder),fields:Object.fromEntries(Object.entries(periodUpdate).map(([k,v])=>[k,fv(v)]))},updateMask:{fieldPaths:Object.keys(periodUpdate)},currentDocument:{exists:true}});
@@ -114,6 +129,12 @@ async function migrateLegacy(){if(!indexedDB.databases)return;const existing=awa
 function periodOrdinal(name){const s=String(name||'');const months={'ocak':1,'şubat':2,'mart':3,'nisan':4,'mayıs':5,'haziran':6,'temmuz':7,'ağustos':8,'eylül':9,'ekim':10,'kasım':11,'aralık':12},d=s.match(/(\d{1,2})[./-](\d{1,2})[./-](\d{4})/),m=s.toLocaleLowerCase('tr-TR').match(/(ocak|şubat|mart|nisan|mayıs|haziran|temmuz|ağustos|eylül|ekim|kasım|aralık)\s+(\d{4})/);if(d)return Number(d[3])*100+Number(d[2]);if(m)return Number(m[2])*100+months[m[1]];return 0}
 function serializePeriods(ps,selectedFolder=''){const nowDate=new Date(),today=nowDate.getFullYear()*100+nowDate.getMonth()+1,selected=selectedFolder||ps.find(p=>p.active)?.folder||'';return ps.map(p=>{const ord=periodOrdinal(p.name),isSelected=p.folder===selected,group=isSelected?'active':ord&&ord<today?'past':'future';return {...p,folder:p.folder,name:p.name,status:isSelected?'Aktif':'Arşiv',_group:group,has_students:p.hasStudents,updated_at:p.updatedAt}})}
 async function apiClient(url,opts={}){const u=new URL(url,location.href),path=u.pathname,method=(opts.method||'GET').toUpperCase();if(path.startsWith('/api/personnel/'))return window.__personnelCloudApi(url,opts);if(path==='/api/users'||path==='/api/admin/users')return {users:profiles.map(({email,...x})=>x)};if(path==='/api/health')return {ok:true,version:'Firebase-Firestore'};if(path==='/api/login'){const body=typeof opts.body==='string'?JSON.parse(opts.body):{};const profile=profiles.find(x=>x.username===body.username);if(!profile||body.unit&&body.unit!==profile.unit)throw new Error('Kullanıcı adı veya şifre hatalı.');const j=await authCall('accounts:signInWithPassword',{email:profile.email,password:String(body.password||''),returnSecureToken:true});let s={...profile,uid:j.localId,idToken:j.idToken,refreshToken:j.refreshToken,expiresAt:Date.now()+Number(j.expiresIn||3600)*1000};saveSession(s);const account=await getDoc('unitAccounts/'+j.localId);if(profile.username!=='admin'&&(!account||!account.active)){saveSession(null);throw new Error('Bu hesap için etkin birim yetkisi bulunamadı.');}s={...s,account,role:profile.username==='admin'||account?.role==='admin'?'System Admin':'Unit User'};saveSession(s);if(profile.username==='admin')await migrateLegacy();const {idToken,refreshToken,expiresAt,email,...publicProfile}=s;return {ok:true,token:idToken,...publicProfile,must_change:false};}
+ if(path==='/api/sgb'&&method==='GET'){
+   const user=session();
+   if(user?.role!=='System Admin'&&!(user?.account?.active&&user.account.screens?.includes('other-statistics')))throw Error('SGB Portal Verileri için erişim yetkiniz yok.');
+   const p=await viewedPeriod();
+   return {period:p?.name||'',tables:p?.latestVersion?await memoRead('sgb/'+p.folder+'/'+p.latestVersion,60000,()=>readSgb(p)):[]};
+ }
  if(session()?.role==='Unit User'&&path==='/api/data'&&!session()?.account?.screens?.some(p=>['overview','institutions','students','teachers','managers'].includes(p)))return emptyData();if(session()?.role==='Unit User'&&!['/api/data','/api/periods','/api/upload-periods','/api/institutions','/api/select-period'].includes(path))throw new Error('Bu işlem için yönetici yetkisi gereklidir.'); if(path==='/api/data'){const p=await viewedPeriod();if(!p){window.__BRIFING_CURRENT=null;return emptyData();}window.__BRIFING_CURRENT=p;return await readVersion(p)}
  if(path==='/api/periods'){const ps=await periods(),selected=await activePeriod();return {periods:serializePeriods(ps,selected?.folder||''),active:selected?.name||'',activeFolder:selected?.folder||'',selectedFolder:ps.some(p=>p.folder===viewedFolder)?viewedFolder:selected?.folder||''}}
  if(path==='/api/upload-periods'){const ps=await periods();return {periods:serializePeriods(ps),active:ps.find(x=>x.active)?.name||''}}
@@ -127,9 +148,9 @@ async function apiClient(url,opts={}){const u=new URL(url,location.href),path=u.
  if(path==='/api/data-files'){
    const selected=u.searchParams.get('period'),all=await periods();
    const base=all.find(x=>x.folder===selected||x.name===selected)||(selected?null:await activePeriod());
-   if(!base)return {ok:true,period:'',folder:'',files:[],uploadedCategories:{students:false,institutions:false,staff:false}};
+   if(!base)return {ok:true,period:'',folder:'',files:[],uploadedCategories:{students:false,institutions:false,staff:false,sgb:false}};
    const related=[base];
-   const uploadedCategories={students:false,institutions:false,staff:false},files=[];
+   const uploadedCategories={students:false,institutions:false,staff:false,sgb:false},files=[];
    for(const p of related){
      const meta=p.latestVersion?await getDoc(`periods/${enc(p.folder)}/versions/${enc(p.latestVersion)}`):null,fs=meta?.fileMeta||[],summary=meta?.summary||{},counts=meta?.recordCounts||{};
      uploadedCategories.students ||= !!p.hasStudents||Number(counts.basic||summary.basic_students||0)>0||Number(counts.secondary||summary.secondary_students||0)>0;
@@ -137,7 +158,7 @@ async function apiClient(url,opts={}){const u=new URL(url,location.href),path=u.
      uploadedCategories.staff ||= Number(summary.teacher_total||meta?.staff?.teacher?.total||0)>0||Number(summary.manager_total||meta?.staff?.manager?.total||0)>0;
      for(let i=0;i<fs.length;i++){
        const f=fs[i];if(f.category in uploadedCategories)uploadedCategories[f.category]=true;
-       files.push({name:f.name,category:f.category,label:f.category==='students'?'Öğrenci Bilgileri':f.category==='institutions'?'Okul/Kurum Bilgileri':'Yönetici/Öğretmen Bilgileri',updated_at:f.uploadedAt||p.updatedAt,record_count:f.category==='students'?( /orta|secondary/i.test(f.name)?summary.secondary_students:summary.basic_students):f.category==='institutions'?(counts.institutions||summary.institution_count||0):(summary.teacher_total||meta?.staff?.teacher?.total||0)+(summary.manager_total||meta?.staff?.manager?.total||0),size:f.size,relative:p.folder+'::'+i,version:p.folder===base.folder?'Güncel':p.name});
+       files.push({name:f.name,category:f.category,label:f.category==='students'?'Öğrenci Bilgileri':f.category==='institutions'?'Okul/Kurum Bilgileri':f.category==='sgb'?'SGB Portal Verileri':'Yönetici/Öğretmen Bilgileri',updated_at:f.uploadedAt||p.updatedAt,record_count:f.category==='sgb'?counts.sgb||0:f.category==='students'?( /orta|secondary/i.test(f.name)?summary.secondary_students:summary.basic_students):f.category==='institutions'?(counts.institutions||summary.institution_count||0):(summary.teacher_total||meta?.staff?.teacher?.total||0)+(summary.manager_total||meta?.staff?.manager?.total||0),size:f.size,relative:p.folder+'::'+i,version:p.folder===base.folder?'Güncel':p.name});
      }
    }
    const unitExcel=window.UnitBriefingService?.isAdmin()?await window.UnitBriefingService.unitExcelSummary(base.folder):null;uploadedCategories.units=!!unitExcel?.loaded;return {ok:true,period:base.name,folder:base.folder,uploadedCategories,files,unitExcel};
@@ -204,7 +225,7 @@ async function resumeRemembered(saved){try{const response=await fetch(`https://s
 window.login=async function(){const username=($('loginUser').value||$('loginUserSelect').value).trim().toLocaleLowerCase('tr'),password=$('loginPass').value,remembered=rememberedSession(),canResume=$('rememberUsername').checked&&remembered?.username===username&&!!remembered.refreshToken;if(!username||!password&&!canResume){$('loginMsg').textContent='Kullanıcıyı ve şifreyi seçiniz/giriniz.';return}try{$('loginMsg').textContent='Sisteme bağlanıp giriş yapılıyor...';let r;if(!password&&canResume){r=await resumeRemembered(remembered);}else r=await apiClient('/api/login',{method:'POST',body:JSON.stringify({username,password,unit:window.USERS?.find(x=>x.username===username)?.unit||''})});viewedFolder='';$('sessionUser').textContent=r.display+' · '+r.unit;await load();await loadTopPeriodSelect();$('login').classList.remove('show');$('loginPass').value='';$('loginMsg').textContent='';startSessionAudit();show('overview')}catch(e){$('loginMsg').textContent='Giriş hatası: '+e.message}};
 window.downloadExcelFile=async function(ref){const button=document.activeElement;try{if(button?.tagName==='BUTTON'){button.disabled=true;button.textContent='İndiriliyor...';}const [folder,index]=decodeURIComponent(ref).split('::');const p=(await periods()).find(x=>x.folder===folder);if(!p)throw new Error('Dönem bulunamadı.');const root=`periods/${enc(p.folder)}/versions/${enc(p.latestVersion)}`,meta=await getDoc(root),f=meta?.fileMeta?.[Number(index)];if(!f)throw new Error('Kaynak Excel dosyası bulunamadı.');const parts=await Promise.all(f.parts.map(i=>getDoc(root+'/files/'+f.id+'_'+i)));if(parts.some(x=>!x?.payload))throw new Error('Excel arşivinde eksik parça var.');const bin=parts.map(x=>atob(x.payload)).join(''),bytes=Uint8Array.from(bin,c=>c.charCodeAt(0));if(bytes.length!==f.size)throw new Error('Excel dosya boyutu doğrulanamadı.');const blob=new Blob([bytes],{type:f.type||'application/octet-stream'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=f.name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000);}catch(e){alert('Dosya indirilemedi: '+e.message);}finally{if(button?.tagName==='BUTTON'){button.disabled=false;button.textContent='⬇ İndir';}}};
 function zipStore(items){const enc=new TextEncoder(),crc=data=>{let c=0xffffffff;for(const b of data){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0)}return (c^0xffffffff)>>>0},w=(a,p,n)=>{a[p]=n&255;a[p+1]=(n>>>8)&255;a[p+2]=(n>>>16)&255;a[p+3]=(n>>>24)&255};return (async()=>{const locals=[],centrals=[];let offset=0;for(const it of items){const data=new Uint8Array(await it.blob.arrayBuffer()),name=enc.encode(it.name),sum=crc(data),h=new Uint8Array(30+name.length);w(h,0,0x04034b50);h[4]=20;w(h,14,sum);w(h,18,data.length);w(h,22,data.length);h[26]=name.length&255;h[27]=name.length>>>8;h.set(name,30);locals.push(h,data);const c=new Uint8Array(46+name.length);w(c,0,0x02014b50);c[4]=20;c[5]=20;w(c,16,sum);w(c,20,data.length);w(c,24,data.length);c[28]=name.length&255;c[29]=name.length>>>8;w(c,42,offset);c.set(name,46);centrals.push(c);offset+=h.length+data.length}const cd=centrals.reduce((a,x)=>a+x.length,0),out=new Uint8Array(offset+cd+22);let p=0;for(const x of locals){out.set(x,p);p+=x.length}const cdo=p;for(const x of centrals){out.set(x,p);p+=x.length}w(out,p,0x06054b50);out[p+8]=items.length&255;out[p+9]=items.length>>>8;out[p+10]=items.length&255;out[p+11]=items.length>>>8;w(out,p+12,cd);w(out,p+16,cdo);return new Blob([out],{type:'application/zip'})})()}
-window.downloadExcelZip=async function(){try{const selected=$('downloadPeriod').value,p=(await periods()).find(x=>x.folder===selected||x.name===selected),files=(await fileRecords(p)).filter(x=>!window.excelDownloadCategory||x.category===window.excelDownloadCategory);if(!files.length)throw new Error('İndirilecek kayıtlı Excel bulunamadı.');const blob=await zipStore(files.map(f=>({name:f.name,blob:f.blob})));const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=p.folder+'_'+window.excelDownloadCategory+'.zip';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)}catch(e){alert('ZIP indirilemedi: '+e.message)}};
+window.downloadExcelZip=async function(){try{const selected=$('downloadPeriod').value,p=(await periods()).find(x=>x.folder===selected||x.name===selected),files=(await fileRecords(p)).filter(x=>!excelDownloadCategory||x.category===excelDownloadCategory);if(!files.length)throw new Error('İndirilecek kayıtlı Excel bulunamadı.');const blob=await zipStore(files.map(f=>({name:f.name,blob:f.blob})));const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=p.folder+'_'+(excelDownloadCategory||'tum_dosyalar')+'.zip';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)}catch(e){alert('ZIP indirilemedi: '+e.message)}};
 window.studentDetailStoreReset=()=>{window.__studentDetailStore=Object.create(null);window.__studentDetailSeq=0};
 window.refreshData=async function(){try{clearReadCache();window.UnitBriefingService?.invalidateReadSummaries?.();await window.load();await window.loadTopPeriodSelect();alert('Seçili dönem Firebase üzerinden yenilendi.')}catch(e){alert('Firebase verisi yenilenemedi: '+e.message)}};
 

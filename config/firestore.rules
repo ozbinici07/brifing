@@ -36,6 +36,9 @@ service cloud.firestore {
   match /periods/{periodId} {
    allow read: if signedIn();
    allow create, update, delete: if isAdmin();
+   match /versions/{version}/sgb/{table} {
+    allow read: if activeAccount() && accountDoc().screens.hasAny(['other-statistics']);
+   }
    match /{document=**} {
     allow read: if isAdmin() || (activeAccount() && accountDoc().screens.hasAny(['overview','institutions','students','teachers','managers','excel','data-assistant']));
     allow create, update, delete: if isAdmin();
