@@ -756,3 +756,5 @@ Bu dosyaya kişisel bilgiler, şifreler veya sohbetin tamamını eklemeyin; yaln
 - Aralık sunumunun 26 raporu ve Türkiye, Muğla ve ilçe tabloları aktif Aralık dönemine kaydedildi. Kaynak çalışma kitabı yalnız Firestore arşivine alındı.
 - AG Bridge ile test kontrol listesi hazırlandı. Chrome'da 26 kart, arama, tablo penceresi, Escape ve dönem geçişi doğrulandı. Firestore kuralı sunucuda derlendi ve yayınlandı. 26 Aralık raporu ve arşiv dosyasının baytları canlı Firestore'dan doğrulandı. Yerel Firestore emülatörü Java 21 gerektirdiği için kurallar test takımı çalıştırılamadı.
 - Hosting 5578780 başarıyla yayımlandı. https://github.com/ozbinici07/brifing/actions/runs/50251637081. Seçili döneme bağlı SGB isteği, canlı ana sayfa ve ilgili uygulama dosyaları doğrulandı.
+
+- Yönetici Paneli düzeltmesi. SGB ekranı eklenirken ortak sayfa seçiminde kalan tanımsız çağrı kaldırıldı. Chrome'da Yönetici Paneli kartları, Excel Veri Yönetimi bağlantısı ve SGB raporları test edildi. 148 otomatik test geçti.
