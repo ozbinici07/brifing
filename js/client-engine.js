@@ -132,7 +132,8 @@ async function apiClient(url,opts={}){const u=new URL(url,location.href),path=u.
  if(path==='/api/sgb'&&method==='GET'){
    const user=session();
    if(user?.role!=='System Admin'&&!(user?.account?.active&&user.account.screens?.includes('other-statistics')))throw Error('SGB Portal Verileri için erişim yetkiniz yok.');
-   const p=await viewedPeriod();
+   const folder=u.searchParams.get('folder');
+   const p=folder?(await periods()).find(period=>period.folder===folder):await viewedPeriod();
    return {period:p?.name||'',tables:p?.latestVersion?await memoRead('sgb/'+p.folder+'/'+p.latestVersion,60000,()=>readSgb(p)):[]};
  }
  if(session()?.role==='Unit User'&&path==='/api/data'&&!session()?.account?.screens?.some(p=>['overview','institutions','students','teachers','managers'].includes(p)))return emptyData();if(session()?.role==='Unit User'&&!['/api/data','/api/periods','/api/upload-periods','/api/institutions','/api/select-period'].includes(path))throw new Error('Bu işlem için yönetici yetkisi gereklidir.'); if(path==='/api/data'){const p=await viewedPeriod();if(!p){window.__BRIFING_CURRENT=null;return emptyData();}window.__BRIFING_CURRENT=p;return await readVersion(p)}
