@@ -758,3 +758,4 @@ Bu dosyaya kişisel bilgiler, şifreler veya sohbetin tamamını eklemeyin; yaln
 - Hosting 5578780 başarıyla yayımlandı. https://github.com/ozbinici07/brifing/actions/runs/50251637081. Seçili döneme bağlı SGB isteği, canlı ana sayfa ve ilgili uygulama dosyaları doğrulandı.
 
 - Yönetici Paneli düzeltmesi. SGB ekranı eklenirken ortak sayfa seçiminde kalan tanımsız çağrı kaldırıldı. Chrome'da Yönetici Paneli kartları, Excel Veri Yönetimi bağlantısı ve SGB raporları test edildi. 148 otomatik test geçti.
+- Yönetici Paneli düzeltmesi 3704b04. Firebase Hosting başarılı. Canlı panel dosyaları doğrulandı. https://github.com/ozbinici07/brifing/actions/runs/50252515567
